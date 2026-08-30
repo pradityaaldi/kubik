@@ -298,66 +298,72 @@ const VALID_CORNER_KEYS = new Set<string>();
 		);
 }
 
+export interface StateIssue {
+	msg: string;
+	/** sticker indices involved, so a UI can highlight the culprits */
+	stickers: number[];
+}
+
 /**
  * Structural checks for a user-entered/scanned state. Empty result = pieces are
  * all real and distinct (solvability still needs a trial solve).
  */
-export function validateState(state: CubeState): string[] {
-	const errors: string[] = [];
-	if (state.length !== 54) return ['State harus 54 stiker.'];
+export function validateStateDetailed(state: CubeState): StateIssue[] {
+	const issues: StateIssue[] = [];
+	if (state.length !== 54) return [{ msg: 'State harus 54 stiker.', stickers: [] }];
 
 	for (const color of COLORS) {
 		const n = state.filter((c) => c === color).length;
 		if (n !== 9)
-			errors.push(`Warna ${COLOR_NAME_ID[color]}: ${n} stiker (harus tepat 9).`);
+			issues.push({
+				msg: `Warna ${COLOR_NAME_ID[color]}: ${n} stiker (harus tepat 9).`,
+				stickers: []
+			});
 	}
 
 	for (const face of FACES) {
-		const center = state[FACES.indexOf(face) * 9 + 4];
-		if (center !== FACE_COLOR[face]) {
-			errors.push(
-				`Center sisi ${face} harus ${COLOR_NAME_ID[FACE_COLOR[face]]}, sekarang ${COLOR_NAME_ID[center]}. Cek pegangan saat scan.`
-			);
+		const idx = FACES.indexOf(face) * 9 + 4;
+		if (state[idx] !== FACE_COLOR[face]) {
+			issues.push({
+				msg: `Center sisi ${face} harus ${COLOR_NAME_ID[FACE_COLOR[face]]}, sekarang ${COLOR_NAME_ID[state[idx]]}.`,
+				stickers: [idx]
+			});
 		}
-	}
-	if (errors.length) return errors;
-
-	const seenEdges = new Set<string>();
-	for (const e of EDGES) {
-		const key = e.stickerIdx
-			.map((i) => state[i])
-			.sort()
-			.join('');
-		if (!VALID_EDGE_KEYS.has(key)) {
-			errors.push(
-				`Kepingan pinggir ${key.split('').map((c) => COLOR_NAME_ID[c as Color]).join('-')} tidak ada di kubus asli.`
-			);
-		} else if (seenEdges.has(key)) {
-			errors.push(
-				`Kepingan pinggir ${key.split('').map((c) => COLOR_NAME_ID[c as Color]).join('-')} muncul dua kali.`
-			);
-		}
-		seenEdges.add(key);
 	}
 
-	const seenCorners = new Set<string>();
-	for (const c of CORNERS) {
-		const key = c.stickerIdx
-			.map((i) => state[i])
-			.sort()
-			.join('');
-		if (!VALID_CORNER_KEYS.has(key)) {
-			errors.push(
-				`Kepingan sudut ${key.split('').map((cc) => COLOR_NAME_ID[cc as Color]).join('-')} tidak ada di kubus asli.`
-			);
-		} else if (seenCorners.has(key)) {
-			errors.push(
-				`Kepingan sudut ${key.split('').map((cc) => COLOR_NAME_ID[cc as Color]).join('-')} muncul dua kali.`
-			);
+	const label = (key: string) =>
+		key
+			.split('')
+			.map((c) => COLOR_NAME_ID[c as Color])
+			.join('-');
+	const checkPieces = (pieces: PieceDef[], valid: Set<string>, kind: string) => {
+		const seen = new Map<string, number[]>();
+		for (const p of pieces) {
+			const key = p.stickerIdx
+				.map((i) => state[i])
+				.sort()
+				.join('');
+			if (!valid.has(key)) {
+				issues.push({
+					msg: `Kepingan ${kind} ${label(key)} tidak ada di kubus asli.`,
+					stickers: p.stickerIdx
+				});
+			} else if (seen.has(key)) {
+				issues.push({
+					msg: `Kepingan ${kind} ${label(key)} muncul dua kali.`,
+					stickers: [...seen.get(key)!, ...p.stickerIdx]
+				});
+			}
+			seen.set(key, p.stickerIdx);
 		}
-		seenCorners.add(key);
-	}
-	return [...new Set(errors)];
+	};
+	checkPieces(EDGES, VALID_EDGE_KEYS, 'pinggir');
+	checkPieces(CORNERS, VALID_CORNER_KEYS, 'sudut');
+	return issues;
+}
+
+export function validateState(state: CubeState): string[] {
+	return [...new Set(validateStateDetailed(state).map((i) => i.msg))];
 }
 
 // ---- scramble -------------------------------------------------------------

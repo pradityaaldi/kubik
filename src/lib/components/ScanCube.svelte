@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import {
 		COLORS,
 		COLOR_NAME_ID,
@@ -8,7 +8,7 @@
 		type Color,
 		type CubeState,
 		type Face,
-		validateState
+		validateStateDetailed
 	} from '$lib/cube';
 	import { solveFromState } from '$lib/solver';
 
@@ -17,26 +17,57 @@
 		onClose
 	}: { onResult: (state: CubeState) => void; onClose: () => void } = $props();
 
-	// scan order + how to hold the cube for each shot (yellow up, green front baseline)
-	const SCAN_STEPS: { face: Face; color: Color; hold: string }[] = [
-		{ face: 'F', color: 'G', hold: 'Kuning di atas, sisi HIJAU menghadap kamera.' },
-		{ face: 'R', color: 'O', hold: 'Putar kubus ke kiri: sisi ORANYE menghadap kamera. Kuning tetap di atas.' },
-		{ face: 'B', color: 'B', hold: 'Putar ke kiri lagi: sisi BIRU menghadap kamera. Kuning tetap di atas.' },
-		{ face: 'L', color: 'R', hold: 'Putar ke kiri lagi: sisi MERAH menghadap kamera. Kuning tetap di atas.' },
-		{ face: 'U', color: 'Y', hold: 'Kembalikan hijau ke depan, lalu miringkan ke depan: sisi KUNING menghadap kamera, hijau menghadap lantai.' },
-		{ face: 'D', color: 'W', hold: 'Dari hijau di depan, miringkan ke belakang: sisi PUTIH menghadap kamera, hijau menghadap atas.' }
+	// face order + how to hold the cube (yellow up, green front baseline)
+	const STEPS: { face: Face; color: Color; holdCam: string; holdManual: string }[] = [
+		{
+			face: 'F',
+			color: 'G',
+			holdCam: 'Kuning di atas, sisi HIJAU menghadap kamera.',
+			holdManual: 'Kuning di atas, sisi HIJAU menghadap kamu. Isi persis seperti yang terlihat.'
+		},
+		{
+			face: 'R',
+			color: 'O',
+			holdCam: 'Putar kubus ke kiri: sisi ORANYE menghadap kamera. Kuning tetap di atas.',
+			holdManual: 'Putar kubus ke kiri: sisi ORANYE menghadap kamu. Kuning tetap di atas.'
+		},
+		{
+			face: 'B',
+			color: 'B',
+			holdCam: 'Putar ke kiri lagi: sisi BIRU menghadap kamera. Kuning tetap di atas.',
+			holdManual: 'Putar ke kiri lagi: sisi BIRU menghadap kamu. Kuning tetap di atas.'
+		},
+		{
+			face: 'L',
+			color: 'R',
+			holdCam: 'Putar ke kiri lagi: sisi MERAH menghadap kamera. Kuning tetap di atas.',
+			holdManual: 'Putar ke kiri lagi: sisi MERAH menghadap kamu. Kuning tetap di atas.'
+		},
+		{
+			face: 'U',
+			color: 'Y',
+			holdCam:
+				'Kembalikan hijau ke depan, lalu miringkan ke depan: sisi KUNING menghadap kamera, hijau menghadap lantai.',
+			holdManual:
+				'Kembalikan hijau ke depan, lalu miringkan ke depan: sisi KUNING menghadap kamu, hijau menghadap lantai.'
+		},
+		{
+			face: 'D',
+			color: 'W',
+			holdCam:
+				'Dari hijau di depan, miringkan ke belakang: sisi PUTIH menghadap kamera, hijau menghadap atas.',
+			holdManual:
+				'Dari hijau di depan, miringkan ke belakang: sisi PUTIH menghadap kamu, hijau menghadap atas.'
+		}
 	];
 
-	type Phase = 'camera' | 'review';
-	let phase = $state<Phase>('camera');
+	type Phase = 'choose' | 'camera' | 'wizard' | 'review';
+	let phase = $state<Phase>('choose');
 	let stepIdx = $state(0);
 	let camError = $state('');
 	let centerWarn = $state('');
-
 	let justCaptured = $state(false);
 	let flashTimer: ReturnType<typeof setTimeout> | undefined;
-	// front camera: mirrored preview feels natural; rear camera: unmirrored.
-	// Display-only — detection always reads the raw frame.
 	let mirrored = $state(true);
 
 	// 54 editable stickers; centers fixed by the color scheme
@@ -51,12 +82,25 @@
 		return arr;
 	}
 
+	const counts = $derived.by(() => {
+		const m = Object.fromEntries(COLORS.map((c) => [c, 0])) as Record<Color, number>;
+		for (const c of cells) if (c) m[c]++;
+		return m;
+	});
+
+	function faceDone(face: Face): boolean {
+		const fi = FACES.indexOf(face);
+		return cells.slice(fi * 9, fi * 9 + 9).every((c) => c !== null);
+	}
+
 	// ---- camera ----
 	let videoEl: HTMLVideoElement | undefined = $state();
 	let stream: MediaStream | null = null;
 
 	async function startCam() {
 		camError = '';
+		phase = 'camera';
+		await tick();
 		try {
 			stream = await navigator.mediaDevices.getUserMedia({
 				video: { facingMode: 'environment', width: { ideal: 1280 } },
@@ -69,9 +113,8 @@
 			const facing = stream.getVideoTracks()[0]?.getSettings().facingMode;
 			mirrored = facing !== 'environment';
 		} catch {
-			camError =
-				'Kamera tidak tersedia atau izin ditolak. Isi warna kubusmu secara manual di bawah.';
-			phase = 'review';
+			camError = 'Kamera tidak tersedia atau izin ditolak. Pakai isi manual saja.';
+			phase = 'wizard';
 		}
 	}
 
@@ -80,14 +123,13 @@
 		stream = null;
 	}
 
-	onMount(startCam);
 	onDestroy(() => {
 		stopCam();
 		clearTimeout(flashTimer);
 	});
 
 	$effect(() => {
-		if (phase === 'review') stopCam();
+		if (phase !== 'camera') stopCam();
 	});
 
 	function rgb2hsv(r: number, g: number, b: number): [number, number, number] {
@@ -121,7 +163,6 @@
 
 	let sampleCanvas: HTMLCanvasElement | null = null;
 
-	/** Read the 3x3 grid inside the guide box from the raw (unmirrored) frame. */
 	function sampleGrid(): { colors: Color[]; raw: [number, number, number][] } | null {
 		if (!videoEl || videoEl.videoWidth === 0) return null;
 		const w = videoEl.videoWidth;
@@ -158,16 +199,12 @@
 		return { colors: got, raw };
 	}
 
-	/**
-	 * Reclassify every scanned sticker against this cube's own center colors.
-	 * The 6 centers are known (color scheme), so their sampled RGB values are
-	 * calibration anchors — robust to dingy whites, dark yellows, bad lighting.
-	 */
+	/** Reclassify scanned stickers against this cube's own sampled center colors. */
 	function recalibrate() {
 		const anchors: { color: Color; c: [number, number, number] }[] = [];
 		for (let fi = 0; fi < 6; fi++) {
 			const raw = raws[fi * 9 + 4];
-			if (!raw) return; // need all 6 centers
+			if (!raw) return;
 			anchors.push({ color: FACE_COLOR[FACES[fi]], c: raw });
 		}
 		const feat = ([r, g, b]: [number, number, number]) => {
@@ -182,8 +219,7 @@
 			let bestD = Infinity;
 			for (const a of anchors) {
 				const fa = feat(a.c);
-				const d =
-					(f[0] - fa[0]) ** 2 + (f[1] - fa[1]) ** 2 + 0.15 * (f[2] - fa[2]) ** 2;
+				const d = (f[0] - fa[0]) ** 2 + (f[1] - fa[1]) ** 2 + 0.15 * (f[2] - fa[2]) ** 2;
 				if (d < bestD) {
 					bestD = d;
 					best = a.color;
@@ -194,7 +230,7 @@
 	}
 
 	function commitFace(got: Color[], raw: [number, number, number][]) {
-		const step = SCAN_STEPS[stepIdx];
+		const step = STEPS[stepIdx];
 		const fi = FACES.indexOf(step.face);
 		got[4] = step.color;
 		for (let k = 0; k < 9; k++) {
@@ -205,7 +241,7 @@
 		justCaptured = true;
 		clearTimeout(flashTimer);
 		flashTimer = setTimeout(() => (justCaptured = false), 700);
-		if (stepIdx < SCAN_STEPS.length - 1) stepIdx++;
+		if (stepIdx < STEPS.length - 1) stepIdx++;
 		else {
 			recalibrate();
 			phase = 'review';
@@ -215,7 +251,7 @@
 	function captureManual() {
 		const sample = sampleGrid();
 		if (!sample) return;
-		const step = SCAN_STEPS[stepIdx];
+		const step = STEPS[stepIdx];
 		const warn =
 			sample.colors[4] !== step.color
 				? `Center terdeteksi ${COLOR_NAME_ID[sample.colors[4]]}, seharusnya ${COLOR_NAME_ID[step.color]}. Hasil tetap disimpan — perbaiki nanti di editor kalau salah.`
@@ -224,20 +260,32 @@
 		centerWarn = warn;
 	}
 
-	function retake(i: number) {
+	function gotoFace(i: number, target: Phase) {
 		stepIdx = i;
 		centerWarn = '';
-		if (phase === 'review') {
-			phase = 'camera';
-			startCam();
-		}
+		if (target === 'camera' && phase !== 'camera') startCam();
+		else phase = target;
 	}
 
-	function skipToManual() {
-		phase = 'review';
+	// ---- wizard (manual per-face input) ----
+	function wizardPaint(k: number) {
+		if (k === 4) return;
+		const fi = FACES.indexOf(STEPS[stepIdx].face);
+		cells[fi * 9 + k] = brush;
+		raws[fi * 9 + k] = null;
 	}
 
-	// ---- review / manual editing ----
+	const wizardFace = $derived.by(() => {
+		const fi = FACES.indexOf(STEPS[stepIdx].face);
+		return cells.slice(fi * 9, fi * 9 + 9);
+	});
+
+	function wizardNext() {
+		if (stepIdx < STEPS.length - 1) stepIdx++;
+		else phase = 'review';
+	}
+
+	// ---- review / validation ----
 	const OFFSET: Record<string, [number, number]> = {
 		U: [0, 3],
 		L: [3, 0],
@@ -255,54 +303,84 @@
 	}
 
 	function paint(i: number) {
-		if (i % 9 === 4) return; // center locked
+		if (i % 9 === 4) return;
 		cells[i] = brush;
+		raws[i] = null;
 	}
 
 	const filled = $derived(cells.every((c) => c !== null));
-	const check = $derived.by((): { errors: string[]; moveCount: number | null } => {
-		if (!filled) {
-			const missing = cells.filter((c) => c === null).length;
-			return { errors: [`Masih ada ${missing} stiker yang belum diisi.`], moveCount: null };
+	const check = $derived.by(
+		(): { errors: string[]; bad: Set<number>; moveCount: number | null } => {
+			if (!filled) {
+				const missing = cells.filter((c) => c === null).length;
+				return {
+					errors: [`Masih ada ${missing} stiker yang belum diisi.`],
+					bad: new Set(),
+					moveCount: null
+				};
+			}
+			const state = cells as CubeState;
+			const issues = validateStateDetailed(state);
+			if (issues.length) {
+				return {
+					errors: [...new Set(issues.map((i) => i.msg))],
+					bad: new Set(issues.flatMap((i) => i.stickers)),
+					moveCount: null
+				};
+			}
+			try {
+				const sol = solveFromState(state);
+				return { errors: [], bad: new Set(), moveCount: sol.moveCount };
+			} catch {
+				return {
+					errors: [
+						'Kombinasi ini tidak mungkin dari kubus normal — biasanya satu-dua stiker keliru. Periksa lagi warnanya.'
+					],
+					bad: new Set(),
+					moveCount: null
+				};
+			}
 		}
-		const state = cells as CubeState;
-		const errors = validateState(state);
-		if (errors.length) return { errors, moveCount: null };
-		try {
-			const sol = solveFromState(state);
-			return { errors: [], moveCount: sol.moveCount };
-		} catch {
-			return {
-				errors: [
-					'Kombinasi ini tidak mungkin dari kubus normal (biasanya ada stiker salah scan). Periksa lagi warnanya.'
-				],
-				moveCount: null
-			};
-		}
-	});
+	);
 
 	function start() {
 		if (check.errors.length) return;
 		onResult([...(cells as CubeState)]);
 	}
-
-	function faceDone(face: Face): boolean {
-		const fi = FACES.indexOf(face);
-		return cells.slice(fi * 9, fi * 9 + 9).every((c) => c !== null);
-	}
 </script>
 
-<div class="overlay" role="dialog" aria-modal="true" aria-label="Scan kubus">
+<div class="overlay" role="dialog" aria-modal="true" aria-label="Masukkan kubus">
 	<div class="panel">
 		<div class="head">
-			<h2>📷 Scan kubusmu</h2>
+			<h2>🧩 Masukkan kubusmu</h2>
 			<button class="close" onclick={onClose} aria-label="Tutup">✕</button>
 		</div>
 
-		{#if phase === 'camera'}
+		{#if phase === 'choose'}
 			<p class="instruction">
-				<strong>Sisi {stepIdx + 1}/6 — {COLOR_NAME_ID[SCAN_STEPS[stepIdx].color]}.</strong>
-				{SCAN_STEPS[stepIdx].hold}
+				Kubusmu sudah teracak dan mau diselesaikan? Beri tahu kondisinya dengan salah satu cara:
+			</p>
+			<div class="modes">
+				<button class="mode" onclick={() => gotoFace(0, 'wizard')}>
+					<span class="mode-icon">✏️</span>
+					<span class="mode-title">Isi manual per sisi</span>
+					<span class="mode-desc"
+						>Ketuk warna satu per satu, sisi demi sisi. Paling akurat — ±2 menit.</span
+					>
+				</button>
+				<button class="mode" onclick={() => gotoFace(0, 'camera')}>
+					<span class="mode-icon">📷</span>
+					<span class="mode-title">Scan kamera</span>
+					<span class="mode-desc"
+						>Foto 6 sisi, warna terdeteksi otomatis. Butuh pencahayaan bagus; hasil bisa
+						dikoreksi.</span
+					>
+				</button>
+			</div>
+		{:else if phase === 'camera'}
+			<p class="instruction">
+				<strong>Sisi {stepIdx + 1}/6 — {COLOR_NAME_ID[STEPS[stepIdx].color]}.</strong>
+				{STEPS[stepIdx].holdCam}
 			</p>
 			<div class="cam-wrap" class:flash={justCaptured}>
 				<!-- svelte-ignore a11y_media_has_caption -->
@@ -314,10 +392,10 @@
 				>
 					🔁 Mirror {mirrored ? 'on' : 'off'}
 				</button>
-				<div class="frame" style:--fc={`var(--c-${SCAN_STEPS[stepIdx].color})`}>
+				<div class="frame" style:--fc={`var(--c-${STEPS[stepIdx].color})`}>
 					<span class="frame-label">
 						<span class="frame-dot"></span>
-						Sisi {COLOR_NAME_ID[SCAN_STEPS[stepIdx].color]}
+						Sisi {COLOR_NAME_ID[STEPS[stepIdx].color]}
 					</span>
 				</div>
 				{#if justCaptured}
@@ -325,41 +403,100 @@
 				{/if}
 			</div>
 			<p class="autostatus">
-				Posisikan sisi {COLOR_NAME_ID[SCAN_STEPS[stepIdx].color]} memenuhi bingkai, lalu tekan
-				Ambil.
+				Posisikan sisi {COLOR_NAME_ID[STEPS[stepIdx].color]} memenuhi bingkai, lalu tekan Ambil.
 			</p>
 			{#if centerWarn}
 				<p class="warn">{centerWarn}</p>
 			{/if}
 			<div class="row">
 				<button class="primary" onclick={captureManual}>
-					📸 Ambil sisi {COLOR_NAME_ID[SCAN_STEPS[stepIdx].color]}
+					📸 Ambil sisi {COLOR_NAME_ID[STEPS[stepIdx].color]}
 				</button>
-				<button onclick={skipToManual}>Isi manual saja</button>
+				<button onclick={() => (phase = 'wizard')}>✏️ Isi manual saja</button>
 			</div>
 			<div class="facechips">
-				{#each SCAN_STEPS as s, i}
+				{#each STEPS as s, i}
 					<button
 						class="fchip"
 						class:now={i === stepIdx}
 						class:ok={faceDone(s.face)}
 						style:--fc={`var(--c-${s.color})`}
-						onclick={() => retake(i)}
+						onclick={() => gotoFace(i, 'camera')}
 						title={`Scan ulang sisi ${COLOR_NAME_ID[s.color]}`}
 					>
 						{s.color}
 					</button>
 				{/each}
 			</div>
-		{:else}
+		{:else if phase === 'wizard'}
 			{#if camError}
 				<p class="warn">{camError}</p>
-			{:else}
-				<p class="instruction">
-					Periksa hasil scan. Salah warna? Pilih warna di bawah lalu klik stikernya. Center
-					terkunci (patokan pegangan).
-				</p>
 			{/if}
+			<p class="instruction">
+				<strong>Sisi {stepIdx + 1}/6 — {COLOR_NAME_ID[STEPS[stepIdx].color]}.</strong>
+				{STEPS[stepIdx].holdManual}
+			</p>
+			<div class="wizard">
+				<div class="bigface" style:--fc={`var(--c-${STEPS[stepIdx].color})`}>
+					{#each wizardFace as c, k}
+						<button
+							class="bigcell"
+							class:empty={c === null}
+							class:center={k === 4}
+							style:background={c ? `var(--c-${c})` : 'var(--surface2)'}
+							onclick={() => wizardPaint(k)}
+							disabled={k === 4}
+							aria-label={k === 4 ? 'Center (terkunci)' : `Stiker ${k + 1}`}
+						>
+							{#if k === 4}🔒{/if}
+						</button>
+					{/each}
+				</div>
+				<div class="wizard-side">
+					<p class="palette-hint">Pilih warna, lalu ketuk stikernya:</p>
+					<div class="palette">
+						{#each COLORS as c}
+							<button
+								class="swatch"
+								class:sel={brush === c}
+								class:full={counts[c] >= 9}
+								style:background={`var(--c-${c})`}
+								onclick={() => (brush = c)}
+								title={`${COLOR_NAME_ID[c]} (${counts[c]}/9)`}
+							>
+								<span class="swatch-count">{counts[c]}</span>
+							</button>
+						{/each}
+					</div>
+					<p class="palette-note">Angka = sudah terpakai (maks 9 per warna). Center terkunci.</p>
+				</div>
+			</div>
+			<div class="row">
+				<button onclick={() => stepIdx > 0 && stepIdx--} disabled={stepIdx === 0}>← Sisi sebelumnya</button>
+				<button class="primary" onclick={wizardNext} disabled={!faceDone(STEPS[stepIdx].face)}>
+					{stepIdx < STEPS.length - 1
+						? `Lanjut: sisi ${COLOR_NAME_ID[STEPS[stepIdx + 1].color]} →`
+						: 'Selesai — periksa semua'}
+				</button>
+			</div>
+			<div class="facechips">
+				{#each STEPS as s, i}
+					<button
+						class="fchip"
+						class:now={i === stepIdx}
+						class:ok={faceDone(s.face)}
+						style:--fc={`var(--c-${s.color})`}
+						onclick={() => gotoFace(i, 'wizard')}
+					>
+						{s.color}
+					</button>
+				{/each}
+			</div>
+		{:else}
+			<p class="instruction">
+				Periksa hasilnya. Stiker <span class="bad-demo">berkedip merah</span> = sumber masalah —
+				pilih warna lalu ketuk untuk memperbaiki. Center terkunci.
+			</p>
 			<div class="editor">
 				<div class="net">
 					{#each cells as color, i}
@@ -368,6 +505,7 @@
 							class="cell"
 							class:empty={color === null}
 							class:center={i % 9 === 4}
+							class:bad={check.bad.has(i)}
 							style:grid-row={p.r}
 							style:grid-column={p.c}
 							style:background={color ? `var(--c-${color})` : 'var(--surface2)'}
@@ -376,17 +514,22 @@
 						></button>
 					{/each}
 				</div>
-				<div class="palette">
-					{#each COLORS as c}
-						<button
-							class="swatch"
-							class:sel={brush === c}
-							style:background={`var(--c-${c})`}
-							onclick={() => (brush = c)}
-							aria-label={COLOR_NAME_ID[c]}
-							title={COLOR_NAME_ID[c]}
-						></button>
-					{/each}
+				<div class="wizard-side">
+					<div class="palette">
+						{#each COLORS as c}
+							<button
+								class="swatch"
+								class:sel={brush === c}
+								class:full={counts[c] >= 9}
+								style:background={`var(--c-${c})`}
+								onclick={() => (brush = c)}
+								title={`${COLOR_NAME_ID[c]} (${counts[c]}/9)`}
+							>
+								<span class="swatch-count">{counts[c]}</span>
+							</button>
+						{/each}
+					</div>
+					<p class="palette-note">Angka = terpakai (maks 9 per warna).</p>
 				</div>
 			</div>
 			{#if check.errors.length}
@@ -402,7 +545,8 @@
 				<button class="primary" disabled={check.errors.length > 0} onclick={start}>
 					Mulai tutorial dari kubusku
 				</button>
-				<button onclick={() => retake(0)}>Scan ulang dengan kamera</button>
+				<button onclick={() => gotoFace(0, 'wizard')}>✏️ Isi ulang per sisi</button>
+				<button onclick={() => gotoFace(0, 'camera')}>📷 Scan kamera</button>
 			</div>
 		{/if}
 	</div>
@@ -424,7 +568,7 @@
 		border: 1px solid var(--line);
 		border-radius: var(--radius);
 		padding: 18px 20px;
-		width: min(620px, 100%);
+		width: min(640px, 100%);
 		max-height: 92vh;
 		overflow-y: auto;
 	}
@@ -452,6 +596,43 @@
 	}
 	.instruction strong {
 		color: var(--text);
+	}
+
+	.modes {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 12px;
+	}
+	@media (max-width: 540px) {
+		.modes {
+			grid-template-columns: 1fr;
+		}
+	}
+	.mode {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 6px;
+		text-align: left;
+		padding: 16px;
+		background: var(--surface2);
+		border: 1px solid var(--line);
+		border-radius: 12px;
+	}
+	.mode:hover {
+		border-color: var(--accent);
+	}
+	.mode-icon {
+		font-size: 26px;
+	}
+	.mode-title {
+		font-weight: 600;
+		font-size: 15px;
+	}
+	.mode-desc {
+		color: var(--muted);
+		font-size: 13px;
+		line-height: 1.45;
 	}
 
 	.cam-wrap {
@@ -503,11 +684,6 @@
 		background: rgb(0 0 0 / 0.35);
 		pointer-events: none;
 	}
-	.autostatus {
-		color: var(--muted);
-		font-size: 13.5px;
-		margin: 10px 0 0;
-	}
 	.frame {
 		position: absolute;
 		left: 50%;
@@ -543,6 +719,11 @@
 		height: 11px;
 		border-radius: 3px;
 		background: var(--fc);
+	}
+	.autostatus {
+		color: var(--muted);
+		font-size: 13.5px;
+		margin: 10px 0 0;
 	}
 
 	.row {
@@ -590,6 +771,81 @@
 		opacity: 1;
 	}
 
+	/* wizard */
+	.wizard {
+		display: flex;
+		gap: 20px;
+		align-items: flex-start;
+		flex-wrap: wrap;
+	}
+	.bigface {
+		display: grid;
+		grid-template-columns: repeat(3, clamp(54px, 16vw, 76px));
+		grid-template-rows: repeat(3, clamp(54px, 16vw, 76px));
+		gap: 5px;
+		padding: 10px;
+		border: 3px solid var(--fc);
+		border-radius: 14px;
+		background: var(--plastic);
+	}
+	.bigcell {
+		padding: 0;
+		border: 1px solid rgb(0 0 0 / 0.45);
+		border-radius: 8px;
+		font-size: 15px;
+	}
+	.bigcell.empty {
+		border: 2px dashed var(--line-strong);
+	}
+	.bigcell.center {
+		cursor: not-allowed;
+	}
+	.wizard-side {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		max-width: 200px;
+	}
+	.palette-hint {
+		margin: 0;
+		font-size: 13px;
+		color: var(--muted);
+	}
+	.palette {
+		display: grid;
+		grid-template-columns: repeat(3, 44px);
+		gap: 7px;
+	}
+	.swatch {
+		position: relative;
+		height: 44px;
+		padding: 0;
+		border-radius: 8px;
+		border: 2px solid transparent;
+	}
+	.swatch.sel {
+		border-color: #fff;
+		outline: 2px solid var(--accent);
+	}
+	.swatch-count {
+		position: absolute;
+		right: 3px;
+		bottom: 2px;
+		font-size: 10.5px;
+		font-family: var(--font-mono);
+		font-weight: 700;
+		color: rgb(0 0 0 / 0.65);
+	}
+	.swatch.full .swatch-count {
+		color: rgb(0 0 0 / 1);
+	}
+	.palette-note {
+		margin: 0;
+		font-size: 12px;
+		color: var(--muted);
+	}
+
+	/* review */
 	.editor {
 		display: flex;
 		gap: 18px;
@@ -615,20 +871,24 @@
 		cursor: not-allowed;
 		box-shadow: inset 0 0 0 2px rgb(0 0 0 / 0.45);
 	}
-	.palette {
-		display: grid;
-		grid-template-columns: repeat(3, 34px);
-		gap: 6px;
+	.cell.bad {
+		animation: bad-pulse 0.9s ease-in-out infinite;
+		z-index: 1;
 	}
-	.swatch {
-		height: 34px;
-		padding: 0;
-		border-radius: 6px;
-		border: 2px solid transparent;
+	@keyframes bad-pulse {
+		0%,
+		100% {
+			outline: 2px solid var(--c-R);
+			outline-offset: 1px;
+		}
+		50% {
+			outline: 2px solid transparent;
+			outline-offset: 1px;
+		}
 	}
-	.swatch.sel {
-		border-color: #fff;
-		outline: 2px solid var(--accent);
+	.bad-demo {
+		color: var(--c-R);
+		font-weight: 600;
 	}
 
 	.warn {

@@ -150,7 +150,7 @@
 		</div>
 		<div class="scrambler">
 			<button class="primary" onclick={newScramble}>🎲 Acakan baru</button>
-			<button onclick={() => (showScan = true)}>📷 Scan kubusku</button>
+			<button onclick={() => (showScan = true)}>🧩 Masukkan kubusku</button>
 			<div class="custom">
 				<input
 					placeholder="atau tulis acakanmu: R U2 F' …"
