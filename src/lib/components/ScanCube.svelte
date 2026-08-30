@@ -35,6 +35,9 @@
 
 	let justCaptured = $state(false);
 	let flashTimer: ReturnType<typeof setTimeout> | undefined;
+	// front camera: mirrored preview feels natural; rear camera: unmirrored.
+	// Display-only — detection always reads the raw frame.
+	let mirrored = $state(true);
 
 	// 54 editable stickers; centers fixed by the color scheme
 	let cells = $state<(Color | null)[]>(initCells());
@@ -61,6 +64,8 @@
 				videoEl.srcObject = stream;
 				await videoEl.play();
 			}
+			const facing = stream.getVideoTracks()[0]?.getSettings().facingMode;
+			mirrored = facing !== 'environment';
 		} catch {
 			camError =
 				'Kamera tidak tersedia atau izin ditolak. Isi warna kubusmu secara manual di bawah.';
@@ -257,7 +262,14 @@
 			</p>
 			<div class="cam-wrap" class:flash={justCaptured}>
 				<!-- svelte-ignore a11y_media_has_caption -->
-				<video bind:this={videoEl} class="mirror" playsinline muted></video>
+				<video bind:this={videoEl} class:mirror={mirrored} playsinline muted></video>
+				<button
+					class="mirror-toggle"
+					onclick={() => (mirrored = !mirrored)}
+					title="Balik tampilan kamera (mirror)"
+				>
+					🔁 Mirror {mirrored ? 'on' : 'off'}
+				</button>
 				<div class="frame" style:--fc={`var(--c-${SCAN_STEPS[stepIdx].color})`}>
 					<span class="frame-label">
 						<span class="frame-dot"></span>
@@ -414,6 +426,16 @@
 	}
 	video.mirror {
 		transform: scaleX(-1);
+	}
+	.mirror-toggle {
+		position: absolute;
+		right: 10px;
+		bottom: 10px;
+		z-index: 2;
+		font-size: 12px;
+		padding: 6px 10px;
+		background: rgb(0 0 0 / 0.55);
+		border: 1px solid rgb(255 255 255 / 0.25);
 	}
 	.cam-wrap.flash {
 		animation: flash 0.7s ease-out;

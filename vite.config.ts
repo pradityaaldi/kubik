@@ -13,7 +13,7 @@ export default defineConfig({
 			adapter: adapter({ fallback: undefined }),
 			paths: {
 				// GitHub Pages serves the site under /<repo>; CI sets BASE_PATH=/kubik
-				base: process.env.BASE_PATH ?? ''
+				base: (process.env.BASE_PATH ?? '') as '' | `/${string}`
 			}
 		})
 	]
