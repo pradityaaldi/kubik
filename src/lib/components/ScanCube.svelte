@@ -42,6 +42,8 @@
 	// 54 editable stickers; centers fixed by the color scheme
 	let cells = $state<(Color | null)[]>(initCells());
 	let brush = $state<Color>('W');
+	// raw RGB per sticker, kept for center-calibrated reclassification
+	let raws: ([number, number, number] | null)[] = Array(54).fill(null);
 
 	function initCells(): (Color | null)[] {
 		const arr: (Color | null)[] = Array(54).fill(null);
@@ -120,7 +122,7 @@
 	let sampleCanvas: HTMLCanvasElement | null = null;
 
 	/** Read the 3x3 grid inside the guide box from the raw (unmirrored) frame. */
-	function sampleGrid(): Color[] | null {
+	function sampleGrid(): { colors: Color[]; raw: [number, number, number][] } | null {
 		if (!videoEl || videoEl.videoWidth === 0) return null;
 		const w = videoEl.videoWidth;
 		const h = videoEl.videoHeight;
@@ -133,6 +135,7 @@
 		const x0 = (w - side) / 2;
 		const y0 = (h - side) / 2;
 		const got: Color[] = [];
+		const raw: [number, number, number][] = [];
 		for (let r = 0; r < 3; r++) {
 			for (let c = 0; c < 3; c++) {
 				const cx = Math.round(x0 + ((c + 0.5) * side) / 3);
@@ -148,35 +151,76 @@
 					gg += data[i + 1];
 					bb += data[i + 2];
 				}
+				raw.push([rr / px, gg / px, bb / px]);
 				got.push(classify(rr / px, gg / px, bb / px));
 			}
 		}
-		return got;
+		return { colors: got, raw };
 	}
 
-	function commitFace(got: Color[]) {
+	/**
+	 * Reclassify every scanned sticker against this cube's own center colors.
+	 * The 6 centers are known (color scheme), so their sampled RGB values are
+	 * calibration anchors — robust to dingy whites, dark yellows, bad lighting.
+	 */
+	function recalibrate() {
+		const anchors: { color: Color; c: [number, number, number] }[] = [];
+		for (let fi = 0; fi < 6; fi++) {
+			const raw = raws[fi * 9 + 4];
+			if (!raw) return; // need all 6 centers
+			anchors.push({ color: FACE_COLOR[FACES[fi]], c: raw });
+		}
+		const feat = ([r, g, b]: [number, number, number]) => {
+			const sum = Math.max(1, r + g + b);
+			return [r / sum, g / sum, (r + g + b) / 765];
+		};
+		for (let i = 0; i < 54; i++) {
+			const raw = raws[i];
+			if (!raw || i % 9 === 4) continue;
+			const f = feat(raw);
+			let best: Color = anchors[0].color;
+			let bestD = Infinity;
+			for (const a of anchors) {
+				const fa = feat(a.c);
+				const d =
+					(f[0] - fa[0]) ** 2 + (f[1] - fa[1]) ** 2 + 0.15 * (f[2] - fa[2]) ** 2;
+				if (d < bestD) {
+					bestD = d;
+					best = a.color;
+				}
+			}
+			cells[i] = best;
+		}
+	}
+
+	function commitFace(got: Color[], raw: [number, number, number][]) {
 		const step = SCAN_STEPS[stepIdx];
 		const fi = FACES.indexOf(step.face);
 		got[4] = step.color;
-		for (let k = 0; k < 9; k++) cells[fi * 9 + k] = got[k];
+		for (let k = 0; k < 9; k++) {
+			cells[fi * 9 + k] = got[k];
+			raws[fi * 9 + k] = raw[k];
+		}
 		centerWarn = '';
 		justCaptured = true;
 		clearTimeout(flashTimer);
 		flashTimer = setTimeout(() => (justCaptured = false), 700);
 		if (stepIdx < SCAN_STEPS.length - 1) stepIdx++;
-		else phase = 'review';
+		else {
+			recalibrate();
+			phase = 'review';
+		}
 	}
 
 	function captureManual() {
-		const got = sampleGrid();
-		if (!got) return;
+		const sample = sampleGrid();
+		if (!sample) return;
 		const step = SCAN_STEPS[stepIdx];
-		centerWarn =
-			got[4] !== step.color
-				? `Center terdeteksi ${COLOR_NAME_ID[got[4]]}, seharusnya ${COLOR_NAME_ID[step.color]}. Hasil tetap disimpan — perbaiki nanti di editor kalau salah.`
+		const warn =
+			sample.colors[4] !== step.color
+				? `Center terdeteksi ${COLOR_NAME_ID[sample.colors[4]]}, seharusnya ${COLOR_NAME_ID[step.color]}. Hasil tetap disimpan — perbaiki nanti di editor kalau salah.`
 				: '';
-		const warn = centerWarn;
-		commitFace(got);
+		commitFace(sample.colors, sample.raw);
 		centerWarn = warn;
 	}
 
